@@ -23,6 +23,10 @@ impl<'a> UART<'a> {
     ///
     /// UART::poll must be called regularly after starting.
     pub fn start(&mut self) {
+        // The DMA channel and UART can only be configured while disabled,
+        // but the host may request a start when we're already running.
+        self.stop();
+
         self.last_idx = 0;
         write_reg!(usart, self.uart, CR3, DMAR: Enabled);
         write_reg!(usart, self.uart, CR1, OVER8: Oversampling8, RE: Enabled, UE: Enabled);
@@ -32,7 +36,7 @@ impl<'a> UART<'a> {
     /// End UART reception.
     pub fn stop(&self) {
         self.dma.usart2_stop();
-        modify_reg!(usart, self.uart, CR1, RE: Disabled);
+        modify_reg!(usart, self.uart, CR1, RE: Disabled, UE: Disabled);
     }
 
     /// Returns true if UART currently enabled
@@ -46,7 +50,9 @@ impl<'a> UART<'a> {
     }
 
     /// Request a target baud rate. Returns actual baud rate set.
-    pub fn set_baud(&self, baud: u32) -> u32 {
+    ///
+    /// If reception is active it is restarted, discarding any unread data.
+    pub fn set_baud(&mut self, baud: u32) -> u32 {
         // Find closest divider which is also an even integer >= 16
         let mut div = 96_000_000 / baud;
         div &= 0xffff_fffe;
@@ -54,9 +60,19 @@ impl<'a> UART<'a> {
             div = 16;
         }
 
+        // BRR can only be written while the UART is disabled
+        let active = self.is_active();
+        if active {
+            self.stop();
+        }
+
         // Write BRR value based on div
         let brr = (div & 0xffff_fff0) | ((div & 0xf) >> 1);
         write_reg!(usart, self.uart, BRR, brr);
+
+        if active {
+            self.start();
+        }
 
         // Return actual baud rate
         96_000_000 / div
